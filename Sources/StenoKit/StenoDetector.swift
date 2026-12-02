@@ -21,6 +21,7 @@ public final class StenoDetector: ObservableObject {
     private let probe: () -> [StenoWindowSnapshot]
     private var snooze = StenoSnoozeState()
     private let mediaHold = CallMediaHold()
+    private let leaveHold = CallLeaveHold()
     private var timer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
 
@@ -56,12 +57,14 @@ public final class StenoDetector: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
         workspaceObservers = []
+        _ = leaveHold.shouldClear(key: "active", present: true)
         activeCall = nil
     }
 
     public func snooze(windowID: UInt32) {
         snooze.snooze(windowID)
         if activeCall?.windowID == windowID {
+            _ = leaveHold.shouldClear(key: "active", present: true)
             activeCall = nil
         }
         tick()
@@ -80,12 +83,17 @@ public final class StenoDetector: ObservableObject {
             }
         }
         if let found = foundCall?.snap, let source = foundCall?.source {
+            _ = leaveHold.shouldClear(key: "active", present: true)
             let next = StenoDetectedCall(source: source, windowID: found.windowID, title: found.title)
             if activeCall != next {
                 activeCall = next
             }
         } else if activeCall != nil {
-            activeCall = nil
+            if leaveHold.shouldClear(key: "active", present: false) {
+                activeCall = nil
+            }
+        } else {
+            _ = leaveHold.shouldClear(key: "active", present: false)
         }
     }
 

@@ -18,6 +18,11 @@ enum StenoSessionUITests {
         expect(session.contains("requestStopConfirm"), "user stop and hangup share confirm")
         expect(session.contains("willSleepNotification"), "sleep stops session")
         expect(session.contains("hangupArmedAt"), "hangup grace after start")
+        let detector = try! String(
+            contentsOf: root.appendingPathComponent("Sources/StenoKit/StenoDetector.swift"),
+            encoding: .utf8
+        )
+        expect(detector.contains("CallLeaveHold"), "prompt leave hold in detector")
         expect(session.contains("replacementWindowID"), "retarget replaced call window")
         expect(session.contains("sessionTitle"), "hangup pinned to call title")
         expect(session.contains("pinSession"), "hangup keeps the captured window")

@@ -126,6 +126,26 @@ public final class CallMediaHold {
     }
 }
 
+/// Промпт Стено не гаснет от одного промаха AX/UDP: звонок считается пропавшим после hold секунд подряд.
+public final class CallLeaveHold {
+    private var missingSince: [String: Date] = [:]
+
+    public init() {}
+
+    /// `true` — можно сбрасывать activeCall. Пока hold не выдержан, оставляем прошлый звонок.
+    public func shouldClear(key: String, present: Bool, now: Date = Date(), hold: TimeInterval = 3) -> Bool {
+        if present {
+            missingSince[key] = nil
+            return false
+        }
+        if let started = missingSince[key] {
+            return now.timeIntervalSince(started) >= hold
+        }
+        missingSince[key] = now
+        return false
+    }
+}
+
 public enum CallSocketProbe {
     /// UDP-медиа у процесса и его дочерних (QtWebEngine, Electron Helper).
     public static func hasMedia(pid: pid_t, service: CallService) -> Bool {

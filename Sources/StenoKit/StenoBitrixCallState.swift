@@ -11,7 +11,6 @@ public enum StenoBitrixCallState {
         "завершить звонок",
         "end call",
         "параметры завершения звонка",
-        "bitrixgpt follow-up",
         "идёт звонок",
         "идет звонок",
     ]

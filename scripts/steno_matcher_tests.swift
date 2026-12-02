@@ -142,6 +142,12 @@ enum StenoMatcherTests {
             "bitrix ax return-to-call is in-call"
         )
         expect(
+            !StenoBitrixCallState.isInCall(axLabels: [
+                "BitrixGPT", "BitrixGPT Follow-Up", "Гекса — (99+) Чат и звонки", "Микрофон"
+            ]),
+            "bitrixgpt chrome alone is not a live call"
+        )
+        expect(
             StenoBitrixCallState.isInCall(axLabels: [
                 "Return to call", "Mute", "Chat and Calls"
             ]),
