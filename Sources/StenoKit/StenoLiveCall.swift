@@ -49,18 +49,24 @@ public enum StenoLiveCall {
         guard let windows = copyAttr(app, kAXWindowsAttribute as String) as? [AXUIElement], !windows.isEmpty else {
             return false
         }
+        let limits = StenoAXWalk.Limits.callChrome
         for window in windows {
             var labels: [String] = []
             var participantCount: Int?
             var tracks = Set<String>()
+            var visited = 0
+            var stop = false
             collect(
                 from: window,
                 depth: 0,
-                maxDepth: 20,
+                limits: limits,
+                visited: &visited,
+                stop: &stop,
                 labels: &labels,
                 participantCount: &participantCount,
                 tracks: &tracks,
-                ancestors: []
+                ancestors: [],
+                lobbyNeedles: lobbyNeedles
             )
             if isConnected(
                 labels: labels,
@@ -77,17 +83,26 @@ public enum StenoLiveCall {
     private static func collect(
         from el: AXUIElement,
         depth: Int,
-        maxDepth: Int,
+        limits: StenoAXWalk.Limits,
+        visited: inout Int,
+        stop: inout Bool,
         labels: inout [String],
         participantCount: inout Int?,
         tracks: inout Set<String>,
-        ancestors: [String]
+        ancestors: [String],
+        lobbyNeedles: [String]
     ) {
-        if depth > maxDepth { return }
+        if stop { return }
+        if depth > limits.maxDepth { return }
+        if visited >= limits.maxNodes {
+            stop = true
+            return
+        }
         if let role = stringAttr(el, kAXRoleAttribute as String),
            role == (kAXMenuBarRole as String) || role == (kAXMenuBarItemRole as String) || role == (kAXMenuRole as String) {
             return
         }
+        visited += 1
         let ident = stringAttr(el, kAXIdentifierAttribute as String) ?? ""
         if let key = videoTrackKey(ident) {
             tracks.insert(key)
@@ -105,18 +120,31 @@ public enum StenoLiveCall {
         if !title.isEmpty { appendCallLabel(title, ancestors: ancestors, labels: &labels) }
         if !desc.isEmpty { appendCallLabel(desc, ancestors: ancestors, labels: &labels) }
         if !value.isEmpty, value.count < 80 { appendCallLabel(value, ancestors: ancestors, labels: &labels) }
+        if isConnected(
+            labels: labels,
+            participantCount: participantCount,
+            videoTrackCount: tracks.count,
+            lobbyNeedles: lobbyNeedles
+        ) {
+            stop = true
+            return
+        }
         let childAncestors = ancestors + [title, desc, value].filter { !$0.isEmpty }
         guard let kids = copyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] else { return }
-        for kid in kids.prefix(120) {
+        for kid in kids.prefix(limits.maxChildrenPerNode) {
             collect(
                 from: kid,
                 depth: depth + 1,
-                maxDepth: maxDepth,
+                limits: limits,
+                visited: &visited,
+                stop: &stop,
                 labels: &labels,
                 participantCount: &participantCount,
                 tracks: &tracks,
-                ancestors: childAncestors
+                ancestors: childAncestors,
+                lobbyNeedles: lobbyNeedles
             )
+            if stop { return }
         }
     }
 

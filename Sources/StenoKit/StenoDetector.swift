@@ -24,11 +24,18 @@ public final class StenoDetector: ObservableObject {
     private let leaveHold = CallLeaveHold()
     private var timer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
+    /// While Snap/Kadr capture UI owns the main thread, skip AX ticks.
+    private var paused = false
+    private var tickInFlight = false
 
     public init(probe: @escaping () -> [StenoWindowSnapshot] = {
         StenoWindowProbe.snapshots(matchingPIDs: StenoWindowProbe.sourcePIDs())
     }) {
         self.probe = probe
+    }
+
+    public func setPaused(_ value: Bool) {
+        paused = value
     }
 
     public func start() {
@@ -71,24 +78,53 @@ public final class StenoDetector: ObservableObject {
     }
 
     public func tick() {
+        guard !paused else { return }
+        guard !tickInFlight else { return }
+        tickInFlight = true
+
         let snaps = probe()
         let present = Set(snaps.map(\.windowID))
         snooze.reap(presentIDs: present)
         let enabled = StenoSettings.enabledSources
-        var foundCall: (snap: StenoWindowSnapshot, source: StenoSource)?
-        for snap in snaps where !snooze.isSnoozed(snap.windowID) {
-            if let source = StenoMatcher.match(snap, enabled: enabled, media: { self.mediaReady($0, $1) }) {
-                foundCall = (snap, source)
-                break
+        let candidates = snaps.filter { !snooze.isSnoozed($0.windowID) }
+
+        // AX walks for Bitrix/Telemost must not freeze area selection on the main thread.
+        Task.detached(priority: .utility) { [weak self] in
+            var found: (StenoWindowSnapshot, StenoSource)?
+            for snap in candidates {
+                if let source = StenoMatcher.match(snap, enabled: enabled, media: { snap, source in
+                    guard snap.ownerPID > 0 else { return false }
+                    return CallSocketProbe.hasMedia(pid: snap.ownerPID, service: CallService(steno: source))
+                }) {
+                    found = (snap, source)
+                    break
+                }
             }
+            await self?.applyTick(found: found, present: present)
         }
-        if let found = foundCall?.snap, let source = foundCall?.source {
+    }
+
+    private func applyTick(found: (StenoWindowSnapshot, StenoSource)?, present: Set<UInt32>) {
+        defer { tickInFlight = false }
+        guard !paused else { return }
+
+        if let (snap, source) = found {
+            if Self.usesMediaHold(source) {
+                let hit = snap.ownerPID > 0
+                    && CallSocketProbe.hasMedia(pid: snap.ownerPID, service: CallService(steno: source))
+                if !mediaHold.confirm(key: "\(source.rawValue)#\(snap.ownerPID)", hit: hit) {
+                    return
+                }
+            }
             _ = leaveHold.shouldClear(key: "active", present: true)
-            let next = StenoDetectedCall(source: source, windowID: found.windowID, title: found.title)
+            let next = StenoDetectedCall(source: source, windowID: snap.windowID, title: snap.title)
             if activeCall != next {
                 activeCall = next
             }
-        } else if activeCall != nil {
+            return
+        }
+
+        if activeCall != nil {
             if leaveHold.shouldClear(key: "active", present: false) {
                 activeCall = nil
             }
@@ -97,11 +133,14 @@ public final class StenoDetector: ObservableObject {
         }
     }
 
-    /// Интерфейс уже похож на звонок. Медиа-UDP должен продержаться две секунды.
-    private func mediaReady(_ snap: StenoWindowSnapshot, _ source: StenoSource) -> Bool {
-        guard snap.ownerPID > 0 else { return false }
-        let hit = CallSocketProbe.hasMedia(pid: snap.ownerPID, service: CallService(steno: source))
-        return mediaHold.confirm(key: "\(source.rawValue)#\(snap.ownerPID)", hit: hit)
+    /// Title/UDP sources that previously gated on CallMediaHold via mediaReady.
+    private static func usesMediaHold(_ source: StenoSource) -> Bool {
+        switch source {
+        case .zoom, .telegram, .googleMeet:
+            return true
+        case .telemost, .bitrixSync, .yandexMessenger:
+            return false
+        }
     }
 
     deinit {

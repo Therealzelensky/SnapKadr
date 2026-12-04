@@ -5,6 +5,15 @@ import Foundation
 /// Older portals say «Чат и звонки»; the current messenger section is «Мессенджер».
 /// In-call chrome (return-to-call / end-call options) lives in the page AX tree.
 public enum StenoBitrixCallState {
+    public enum CollectMode: Sendable {
+        case inCall
+        case liveCall
+        case sharing
+    }
+
+    private static let labelCacheTTL: CFAbsoluteTime = 2.0
+    private static var labelCache: [String: (at: CFAbsoluteTime, labels: [String])] = [:]
+
     private static let inCallNeedles = [
         "вернуться в звонок",
         "return to call",
@@ -42,7 +51,19 @@ public enum StenoBitrixCallState {
     }
 
     public static func confirmsLiveCall(pid: pid_t, windowTitle: String) -> Bool {
-        confirmsLiveCall(axLabels: collectLabels(pid: pid, windowTitle: windowTitle))
+        confirmsLiveCall(axLabels: collectLabels(pid: pid, windowTitle: windowTitle, mode: .liveCall))
+    }
+
+    /// Stop the AX walk as soon as the requested signal is already proven.
+    public static func shouldStopCollecting(labels: [String], mode: CollectMode) -> Bool {
+        switch mode {
+        case .inCall:
+            return isInCall(axLabels: labels)
+        case .liveCall:
+            return confirmsLiveCall(axLabels: labels)
+        case .sharing:
+            return isSharing(axLabels: labels)
+        }
     }
 
     public static func hasPortalMarker(axLabels: [String]) -> Bool {
@@ -58,11 +79,11 @@ public enum StenoBitrixCallState {
     }
 
     public static func isSharing(pid: pid_t, windowTitle: String) -> Bool {
-        isSharing(axLabels: collectLabels(pid: pid, windowTitle: windowTitle))
+        isSharing(axLabels: collectLabels(pid: pid, windowTitle: windowTitle, mode: .sharing))
     }
 
     public static func isInCall(pid: pid_t, windowTitle: String) -> Bool {
-        isInCall(axLabels: collectLabels(pid: pid, windowTitle: windowTitle))
+        isInCall(axLabels: collectLabels(pid: pid, windowTitle: windowTitle, mode: .inCall))
     }
 
     /// Pick the AX window that belongs to this Bitrix tab, not the first «Чат и звонки».
@@ -81,7 +102,12 @@ public enum StenoBitrixCallState {
         }
     }
 
-    private static func collectLabels(pid: pid_t, windowTitle: String) -> [String] {
+    private static func collectLabels(pid: pid_t, windowTitle: String, mode: CollectMode) -> [String] {
+        let key = "\(pid)#\(windowTitle)#\(mode)"
+        let now = CFAbsoluteTimeGetCurrent()
+        if let hit = labelCache[key], now - hit.at < labelCacheTTL {
+            return hit.labels
+        }
         let app = AXUIElementCreateApplication(pid)
         var labels: [String] = []
         guard let windows = copyAttr(app, kAXWindowsAttribute as String) as? [AXUIElement] else {
@@ -91,7 +117,19 @@ public enum StenoBitrixCallState {
         guard let idx = pickWindowIndex(want: windowTitle, axTitles: titles), windows.indices.contains(idx) else {
             return labels
         }
-        collect(from: windows[idx], depth: 0, maxDepth: 20, into: &labels)
+        let limits = StenoAXWalk.Limits.callChrome
+        var visited = 0
+        var stop = false
+        collect(
+            from: windows[idx],
+            depth: 0,
+            limits: limits,
+            visited: &visited,
+            stop: &stop,
+            mode: mode,
+            into: &labels
+        )
+        labelCache[key] = (at: now, labels: labels)
         return labels
     }
 
@@ -126,12 +164,26 @@ public enum StenoBitrixCallState {
         s.lowercased().replacingOccurrences(of: "\u{00a0}", with: " ")
     }
 
-    private static func collect(from el: AXUIElement, depth: Int, maxDepth: Int, into labels: inout [String]) {
-        if depth > maxDepth { return }
+    private static func collect(
+        from el: AXUIElement,
+        depth: Int,
+        limits: StenoAXWalk.Limits,
+        visited: inout Int,
+        stop: inout Bool,
+        mode: CollectMode,
+        into labels: inout [String]
+    ) {
+        if stop { return }
+        if depth > limits.maxDepth { return }
+        if visited >= limits.maxNodes {
+            stop = true
+            return
+        }
         if let role = stringAttr(el, kAXRoleAttribute as String),
            role == (kAXMenuBarRole as String) || role == (kAXMenuBarItemRole as String) || role == (kAXMenuRole as String) {
             return
         }
+        visited += 1
         if let title = stringAttr(el, kAXTitleAttribute as String), !title.isEmpty {
             labels.append(title)
         }
@@ -141,9 +193,22 @@ public enum StenoBitrixCallState {
         if let value = stringAttr(el, kAXValueAttribute as String), !value.isEmpty, value.count < 80 {
             labels.append(value)
         }
+        if shouldStopCollecting(labels: labels, mode: mode) {
+            stop = true
+            return
+        }
         guard let kids = copyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] else { return }
-        for kid in kids.prefix(120) {
-            collect(from: kid, depth: depth + 1, maxDepth: maxDepth, into: &labels)
+        for kid in kids.prefix(limits.maxChildrenPerNode) {
+            collect(
+                from: kid,
+                depth: depth + 1,
+                limits: limits,
+                visited: &visited,
+                stop: &stop,
+                mode: mode,
+                into: &labels
+            )
+            if stop { return }
         }
     }
 

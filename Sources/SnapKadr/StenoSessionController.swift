@@ -37,6 +37,7 @@ final class StenoSessionController: ObservableObject {
     private var postSessionTask: Task<Void, Never>?
     /// Проект Hub, уже записанный в steno.json этой сессии.
     private var latchedHubProjectId: String?
+    private var capturePauseObservers: [NSObjectProtocol] = []
 
     private init() {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -56,6 +57,15 @@ final class StenoSessionController: ObservableObject {
         KadrEngine.shared.onCaptureFinished = { [weak self] result in
             Task { @MainActor in self?.handleCaptureFinished(result) }
         }
+        let center = NotificationCenter.default
+        capturePauseObservers = [
+            center.addObserver(forName: .snapKitCaptureDidBegin, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.detector.setPaused(true) }
+            },
+            center.addObserver(forName: .snapKitCaptureDidEnd, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.detector.setPaused(false) }
+            },
+        ]
     }
 
     func start() {
