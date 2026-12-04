@@ -6,15 +6,15 @@
     <description>Щёлк.Кадр updates</description>
     <language>ru</language>
     <item>
-      <title>0.1.37</title>
-      <pubDate>Fri, 04 Dec 2026 11:57:01 +0000</pubDate>
-      <sparkle:version>202612041456</sparkle:version>
-      <sparkle:shortVersionString>0.1.37</sparkle:shortVersionString>
-      <description><![CDATA[<p>Snap.Kadr v0.1.37</p>]]></description>
+      <title>0.1.38</title>
+      <pubDate>Fri, 04 Dec 2026 14:03:24 +0000</pubDate>
+      <sparkle:version>202612041702</sparkle:version>
+      <sparkle:shortVersionString>0.1.38</sparkle:shortVersionString>
+      <description><![CDATA[<p>Snap.Kadr v0.1.38</p>]]></description>
       <enclosure
-        url="https://github.com/Therealzelensky/SnapKadr/releases/download/v0.1.37/SnapKadr.zip"
-        sparkle:edSignature="n2dfI2okYRfk+TuYkO9FOZpXfJ03rraBGu5EQmEBIM5/798rDX5fN1S7hi8vjBMQqGohmKgv+yAgkMBplT6SBQ=="
-        length="7821235"
+        url="https://github.com/Therealzelensky/SnapKadr/releases/download/v0.1.38/SnapKadr.zip"
+        sparkle:edSignature="Eu1R+Z4gaOJchulHLCLnAlruVgR/mEPhG/FJ298I69wAD/ayuUvk3bx9o9SiXfFB8SCZvZt1EXxoRlhCqjudDw=="
+        length="7821213"
         type="application/octet-stream" />
     </item>
   </channel>
