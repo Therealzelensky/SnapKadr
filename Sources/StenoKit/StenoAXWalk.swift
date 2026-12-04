@@ -14,8 +14,9 @@ public enum StenoAXWalk {
             self.maxNodes = maxNodes
         }
 
-        /// Enough for in-call / share chrome, cheap enough for a 1 Hz detector tick.
-        public static let callChrome = Limits(maxDepth: 8, maxChildrenPerNode: 40, maxNodes: 200)
+        /// Bitrix messenger keeps «Вернуться в звонок» deeper than depth 8.
+        /// Early-stop still keeps a live hit near ~100 nodes / ~10 ms off the main thread.
+        public static let callChrome = Limits(maxDepth: 12, maxChildrenPerNode: 60, maxNodes: 500)
     }
 
     public struct Node: Sendable {

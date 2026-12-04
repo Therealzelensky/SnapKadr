@@ -15,9 +15,12 @@ private func expect(_ c: @autoclosure () -> Bool, _ m: String) {
 enum StenoAXWalkTests {
     static func main() {
         let limits = StenoAXWalk.Limits.callChrome
-        expect(limits.maxDepth <= 10, "call chrome depth stays shallow")
-        expect(limits.maxNodes <= 240, "call chrome node budget is capped")
-        expect(limits.maxChildrenPerNode <= 48, "call chrome children per node are capped")
+        expect(limits.maxDepth >= 12, "call chrome depth reaches Bitrix return-to-call")
+        expect(limits.maxDepth <= 14, "call chrome depth stays bounded")
+        expect(limits.maxNodes >= 500, "call chrome node budget covers Bitrix messenger")
+        expect(limits.maxNodes <= 600, "call chrome node budget is capped")
+        expect(limits.maxChildrenPerNode >= 60, "call chrome children cover Bitrix toolbars")
+        expect(limits.maxChildrenPerNode <= 80, "call chrome children per node are capped")
 
         // ~39k nodes if uncapped; budget must stop well before that.
         let huge = makeBush(depth: 6, branching: 5, label: "leaf")
