@@ -62,8 +62,16 @@ final class HubPortalLogin: NSObject {
                 && domain(item.domain, matches: host)
         }) else { return }
 
+        let header = "HubPortal=\(cookie.value)"
+        // Тот же cookie, что уже отклонил сервер: повтор даст тот же authRequired.
+        // Не перезапускаем загрузку и не трогаем окно, иначе получается бесконечный цикл.
+        guard StenoCloudSettings.hubSessionCookie != header else {
+            StenoCloudLog.log("Hub cookie unchanged, retry skipped")
+            return
+        }
+
         didCapture = true
-        StenoCloudSettings.hubSessionCookie = "HubPortal=\(cookie.value)"
+        StenoCloudSettings.hubSessionCookie = header
         StenoCloudLog.log("Hub session saved, retry upload")
         // getAllCookies ещё держит объекты WebKit в пуле этого такта.
         DispatchQueue.main.async {
