@@ -18,6 +18,9 @@ public final class HubPortalClient: StenoCloudClient {
         return URLSession(configuration: config)
     }()
 
+    /// Лимит файла на стороне Hub (`MAX_FILE_BYTES` в `ext_project_files.py`).
+    static let maxHubFileBytes = 512 * 1024 * 1024
+
     public init(projectIdOverride: String? = nil, session: URLSession? = nil) {
         self.projectIdOverride = projectIdOverride
         self.session = session ?? Self.uploadSession
@@ -67,11 +70,25 @@ public final class HubPortalClient: StenoCloudClient {
         for file in files {
             if cancelled { throw StenoCloudError.cancelled }
             let size = (try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size > 512 * 1024 * 1024 {
+            StenoCloudLog.log("Hub file \(file.uploadName) \(size) bytes")
+            if size <= Self.maxHubFileBytes {
+                try await post(file, projectId: projectId)
+                continue
+            }
+            // Сервер Hub принимает до 512 МБ на файл. Длинную запись перекодируем в
+            // компактный AAC (только аудио), оригинал на диске не трогаем.
+            guard file.mime.hasPrefix("audio/") else {
                 throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ")
             }
-            StenoCloudLog.log("Hub file \(file.uploadName) \(size) bytes")
-            try await post(file, projectId: projectId)
+            let compact = try await HubAudioTranscoder.compact(file.url)
+            defer { try? FileManager.default.removeItem(at: compact) }
+            let compactSize = (try? compact.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            StenoCloudLog.log("Hub transcode \(file.uploadName) \(size) → \(compactSize) bytes")
+            guard compactSize <= Self.maxHubFileBytes else {
+                throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ и после перекодирования")
+            }
+            let reduced = UploadFile(url: compact, uploadName: file.uploadName, mime: "audio/mp4")
+            try await post(reduced, projectId: projectId)
         }
         StenoCloudLog.log("Hub upload OK project=\(projectId)")
     }

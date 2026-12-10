@@ -175,7 +175,12 @@ public final class StenoCloudSync: @unchecked Sendable {
             }
         }
 
-        if let current, !stoppedForAuth {
+        if let current, stoppedForAuth {
+            // Очередь упёрлась в авторизацию: текущий пакет не должен потеряться.
+            // Он уйдёт в повторе после входа.
+            _ = queue.enqueue(projectURL: current, destination: destination)
+            queue.markFailure(projectURL: current, destination: destination)
+        } else if let current {
             do {
                 StenoCloudLog.log("Cloud upload \(destination.rawValue) \(current.lastPathComponent)")
                 try await client.uploadPackage(localProjectURL: current)
@@ -188,7 +193,13 @@ public final class StenoCloudSync: @unchecked Sendable {
                     _ = queue.enqueue(projectURL: current, destination: destination)
                     queue.markFailure(projectURL: current, destination: destination)
                     await presentAuth(for: destination)
-                case .cancelled, .hubProjectMissing:
+                case .hubProjectMissing:
+                    // Проект ещё не назначен (AutoFocus не работал). Пакет остаётся в очереди,
+                    // чтобы не потерять запись; повтор пойдёт, когда проект появится.
+                    _ = queue.enqueue(projectURL: current, destination: destination)
+                    queue.markFailure(projectURL: current, destination: destination)
+                    sawDeferred = true
+                case .cancelled:
                     break
                 default:
                     _ = queue.enqueue(projectURL: current, destination: destination)
