@@ -19,7 +19,7 @@ public final class HubPortalClient: StenoCloudClient {
     }()
 
     /// Лимит файла на стороне Hub (`MAX_FILE_BYTES` в `ext_project_files.py`).
-    static let maxHubFileBytes = 512 * 1024 * 1024
+    static let maxHubFileBytes = HubUploadFit.maxHubFileBytes
 
     public init(projectIdOverride: String? = nil, session: URLSession? = nil) {
         self.projectIdOverride = projectIdOverride
@@ -71,24 +71,30 @@ public final class HubPortalClient: StenoCloudClient {
             if cancelled { throw StenoCloudError.cancelled }
             let size = (try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             StenoCloudLog.log("Hub file \(file.uploadName) \(size) bytes")
-            if size <= Self.maxHubFileBytes {
+            switch HubUploadFit.plan(byteCount: size, mime: file.mime, maxBytes: Self.maxHubFileBytes) {
+            case .uploadAsIs:
                 try await post(file, projectId: projectId)
-                continue
-            }
-            // Сервер Hub принимает до 512 МБ на файл. Длинную запись перекодируем в
-            // компактный AAC (только аудио), оригинал на диске не трогаем.
-            guard file.mime.hasPrefix("audio/") else {
+            case .reject:
                 throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ")
+            case .shrink:
+                // Сервер Hub принимает до 512 МБ на файл. Длинное видео и звук
+                // перекодируем, оригинал на диске не трогаем.
+                let fitted: HubFittedMedia
+                do {
+                    fitted = try await HubMediaShrinker.fit(file.url, maxBytes: Self.maxHubFileBytes)
+                } catch {
+                    StenoCloudLog.log("Hub shrink fail \(file.uploadName): \(error)")
+                    throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ и после перекодирования")
+                }
+                defer { try? FileManager.default.removeItem(at: fitted.url) }
+                let fittedSize = (try? fitted.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                StenoCloudLog.log("Hub shrink \(file.uploadName) \(size) → \(fittedSize) bytes")
+                guard fittedSize <= Self.maxHubFileBytes else {
+                    throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ и после перекодирования")
+                }
+                let reduced = UploadFile(url: fitted.url, uploadName: file.uploadName, mime: fitted.mime)
+                try await post(reduced, projectId: projectId)
             }
-            let compact = try await HubAudioTranscoder.compact(file.url)
-            defer { try? FileManager.default.removeItem(at: compact) }
-            let compactSize = (try? compact.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            StenoCloudLog.log("Hub transcode \(file.uploadName) \(size) → \(compactSize) bytes")
-            guard compactSize <= Self.maxHubFileBytes else {
-                throw StenoCloudError.network("файл \(file.uploadName) больше 512 МБ и после перекодирования")
-            }
-            let reduced = UploadFile(url: compact, uploadName: file.uploadName, mime: "audio/mp4")
-            try await post(reduced, projectId: projectId)
         }
         StenoCloudLog.log("Hub upload OK project=\(projectId)")
     }
@@ -128,7 +134,7 @@ public final class HubPortalClient: StenoCloudClient {
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         try applyAuth(to: &req)
 
-        let (respData, response) = try await session.upload(for: req, fromFile: temp)
+        let (respData, response) = try await uploadWithTransientRetry(req, fromFile: temp)
         guard let http = response as? HTTPURLResponse else {
             throw StenoCloudError.network("no response")
         }
@@ -138,6 +144,28 @@ public final class HubPortalClient: StenoCloudClient {
         guard (200..<300).contains(http.statusCode) else {
             let msg = String(data: respData, encoding: .utf8) ?? ""
             throw StenoCloudError.server(status: http.statusCode, message: String(msg.prefix(240)))
+        }
+    }
+
+    /// Один повтор на обрыв канала (−1005 и соседние). Очередь и так ждёт минуты.
+    private func uploadWithTransientRetry(_ request: URLRequest, fromFile file: URL) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.upload(for: request, fromFile: file)
+        } catch let error as URLError where Self.isTransientUpload(error) {
+            if cancelled { throw StenoCloudError.cancelled }
+            StenoCloudLog.log("Hub upload retry after \(error.code.rawValue)")
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            if cancelled { throw StenoCloudError.cancelled }
+            return try await session.upload(for: request, fromFile: file)
+        }
+    }
+
+    private static func isTransientUpload(_ error: URLError) -> Bool {
+        switch error.code {
+        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .notConnectedToInternet:
+            return true
+        default:
+            return false
         }
     }
 
