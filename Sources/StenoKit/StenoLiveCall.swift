@@ -2,7 +2,10 @@ import ApplicationServices
 import Foundation
 
 /// Панель комнаты («Демонстрация», «Участники», «Выйти из встречи») есть и у одного человека.
-/// Звонок начался, когда в комнате есть кто-то ещё, или на экране кнопки уже идущего разговора 1:1.
+/// «Идёт подключение» — окно комнаты ещё не созвон, даже если бейдж уже «2»
+/// и в мессенджере висит «Открыть экран звонка» / «Завершить звонок».
+/// Звонок начался, когда подключение прошло и в комнате есть кто-то ещё,
+/// или на экране кнопки уже идущего разговора 1:1.
 public enum StenoLiveCall {
     public static let connectedNeedles = [
         "завершить звонок",
@@ -10,12 +13,19 @@ public enum StenoLiveCall {
         "открыть экран звонка",
     ]
 
+    struct WindowChrome {
+        var labels: [String]
+        var participantCount: Int?
+        var videoTrackCount: Int
+    }
+
     public static func isConnected(
         labels: [String],
         participantCount: Int?,
         videoTrackCount: Int,
         lobbyNeedles: [String] = []
     ) -> Bool {
+        if isConnecting(labels) && !hasRunningTimer(labels) { return false }
         let hay = labels.joined(separator: " ")
             .lowercased()
             .replacingOccurrences(of: "\u{00a0}", with: " ")
@@ -24,6 +34,32 @@ public enum StenoLiveCall {
         if videoTrackCount >= 2 { return true }
         if connectedNeedles.contains(where: { hay.contains($0) }) { return true }
         return labels.contains { bannerCall($0) }
+    }
+
+    /// Комната на «Идёт подключение» глушит баннер того же окна в мессенджере.
+    /// Отдельный баннер 1:1 без комнаты по-прежнему звонок.
+    static func isInCall(windows: [WindowChrome], lobbyNeedles: [String] = []) -> Bool {
+        var conferenceLive = false
+        var conferenceConnecting = false
+        var bannerLive = false
+        for window in windows {
+            let connecting = isConnecting(window.labels) && !hasRunningTimer(window.labels)
+            let connected = isConnected(
+                labels: window.labels,
+                participantCount: window.participantCount,
+                videoTrackCount: window.videoTrackCount,
+                lobbyNeedles: lobbyNeedles
+            )
+            if isConferenceChrome(window) || connecting {
+                if connecting { conferenceConnecting = true }
+                if connected && !connecting { conferenceLive = true }
+            } else if connected {
+                bannerLive = true
+            }
+        }
+        if conferenceLive { return true }
+        if conferenceConnecting { return false }
+        return bannerLive
     }
 
     /// Живой созвон. Голое «12 участников» — размер группового чата, не звонок.
@@ -50,6 +86,7 @@ public enum StenoLiveCall {
             return false
         }
         let limits = StenoAXWalk.Limits.callChrome
+        var chrome: [WindowChrome] = []
         for window in windows {
             var labels: [String] = []
             var participantCount: Int?
@@ -68,16 +105,59 @@ public enum StenoLiveCall {
                 ancestors: [],
                 lobbyNeedles: lobbyNeedles
             )
-            if isConnected(
+            chrome.append(WindowChrome(
                 labels: labels,
                 participantCount: participantCount,
-                videoTrackCount: tracks.count,
-                lobbyNeedles: lobbyNeedles
-            ) {
-                return true
-            }
+                videoTrackCount: tracks.count
+            ))
         }
-        return false
+        return isInCall(windows: chrome, lobbyNeedles: lobbyNeedles)
+    }
+
+    /// Короткий статус комнаты. Фраза в длинном сообщении чата сюда не попадает.
+    static func isConnecting(_ labels: [String]) -> Bool {
+        labels.contains { raw in
+            let label = normalized(raw)
+            guard !label.isEmpty, label.count <= 48 else { return false }
+            return label == "идёт подключение"
+                || label == "идет подключение"
+                || label == "connecting"
+                || label.hasPrefix("идёт подключение")
+                || label.hasPrefix("идет подключение")
+        }
+    }
+
+    /// «00:00» на баннере подключения — ещё не пошедший созвон.
+    static func hasRunningTimer(_ labels: [String]) -> Bool {
+        labels.contains { raw in
+            let label = normalized(raw)
+            guard !label.isEmpty, label.count <= 40 else { return false }
+            if label == "00:00" || label == "0:00" || label.hasPrefix("00:00") || label.hasPrefix("0:00 ") {
+                return false
+            }
+            if label.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return true }
+            return label.range(
+                of: #"\d{1,2}:\d{2}\s*[·•]"#,
+                options: .regularExpression
+            ) != nil
+        }
+    }
+
+    private static func isConferenceChrome(_ window: WindowChrome) -> Bool {
+        if window.videoTrackCount > 0 { return true }
+        if window.participantCount != nil { return true }
+        return window.labels.contains { leaveControl($0) }
+    }
+
+    private static func leaveControl(_ raw: String) -> Bool {
+        let label = normalized(raw)
+        return label == "выйти из встречи" || label == "leave meeting" || label == "leave the meeting"
+    }
+
+    private static func normalized(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
     }
 
     private static func collect(
@@ -120,15 +200,7 @@ public enum StenoLiveCall {
         if !title.isEmpty { appendCallLabel(title, ancestors: ancestors, labels: &labels) }
         if !desc.isEmpty { appendCallLabel(desc, ancestors: ancestors, labels: &labels) }
         if !value.isEmpty, value.count < 80 { appendCallLabel(value, ancestors: ancestors, labels: &labels) }
-        if isConnected(
-            labels: labels,
-            participantCount: participantCount,
-            videoTrackCount: tracks.count,
-            lobbyNeedles: lobbyNeedles
-        ) {
-            stop = true
-            return
-        }
+        // Не обрывать обход на бейдже участников: «Идёт подключение» часто стоит ниже по дереву.
         let childAncestors = ancestors + [title, desc, value].filter { !$0.isEmpty }
         guard let kids = copyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] else { return }
         for kid in kids.prefix(limits.maxChildrenPerNode) {

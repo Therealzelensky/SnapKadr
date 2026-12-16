@@ -76,6 +76,48 @@ enum StenoMatcherTests {
             ], participantCount: 2),
             "lobby wins over mixed labels"
         )
+        expect(
+            !StenoTelemostCallState.isInCall(axLabels: [
+                "Демонстрация", "Участники", "Выйти из встречи", "Идёт подключение"
+            ], participantCount: 2, videoTrackCount: 1),
+            "connecting room is not a call"
+        )
+        expect(
+            !StenoLiveCall.isInCall(windows: [
+                .init(
+                    labels: ["Выйти из встречи", "Идёт подключение", "Включить микрофон"],
+                    participantCount: 2,
+                    videoTrackCount: 1
+                ),
+                .init(
+                    labels: ["Открыть экран звонка", "Завершить звонок", "2 участника", "00:00"],
+                    participantCount: nil,
+                    videoTrackCount: 0
+                ),
+            ], lobbyNeedles: [
+                "новая видеовстреча", "подключиться", "запланировать", "новая трансляция",
+            ]),
+            "messenger banner during connecting is not a call"
+        )
+        expect(
+            StenoLiveCall.isInCall(windows: [
+                .init(
+                    labels: ["Выйти из встречи", "Демонстрация"],
+                    participantCount: 2,
+                    videoTrackCount: 1
+                ),
+                .init(
+                    labels: ["Открыть экран звонка", "Завершить звонок", "01:12"],
+                    participantCount: nil,
+                    videoTrackCount: 0
+                ),
+            ]),
+            "connected room is still a call"
+        )
+        expect(
+            StenoYandexMessengerCallState.isInCall(axLabels: ["Завершить звонок", "Открыть экран звонка"]),
+            "messenger banner without a room is a call"
+        )
 
         let b24 = StenoWindowSnapshot(windowID: 7, bundleID: "com.bitrixsoft.Bitrix24", title: "Видеозвонок", ownerName: "Bitrix24")
         expect(StenoMatcher.match(b24, enabled: all) == .bitrixSync, "bitrix desktop in-call")
